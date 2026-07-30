@@ -32,7 +32,7 @@ turns out to be everything needed.
 |---|---|
 | Emacs | 28.1+, graphical, with SVG support (`(image-type-available-p 'svg)`) |
 | [`wokwi-cli`](https://docs.wokwi.com/wokwi-ci/getting-started) | `curl -L https://wokwi.com/ci/install.sh \| sh` |
-| API token | `export WOKWI_CLI_TOKEN=...` from the [Wokwi CI dashboard](https://wokwi.com/dashboard/ci) |
+| API token | from the [Wokwi CI dashboard](https://wokwi.com/dashboard/ci) — see [The API token](#the-api-token) |
 | A toolchain | TinyGo, PlatformIO, ESP-IDF, Arduino CLI or your own Makefile |
 
 The circuit view degrades gracefully: without SVG support, everything except
@@ -40,27 +40,161 @@ The circuit view degrades gracefully: without SVG support, everything except
 
 ## Install
 
-```elisp
-(add-to-list 'load-path "/path/to/emacs-wokwi-simulator")
-(require 'wokwi)
-(wokwi-global-mode 1)   ; enable wokwi-mode in files inside a Wokwi project
-```
+> **One thing to get right, whichever method you use.** This package ships a
+> data file, `wokwi-elements.json` — the part artwork the circuit view draws
+> from. Package managers copy `*.el` and nothing else by default, so if your
+> recipe doesn't mention that file, everything loads fine and then
+> `wokwi-canvas` fails with *"Missing part catalog"*. The recipes below already
+> account for it.
 
-With `use-package`:
+Pick whichever matches your setup. The first two need nothing beyond Emacs
+itself; the rest assume you already use that package manager.
+
+<details open>
+<summary><b>Built into Emacs 30+ — <code>use-package</code> with <code>:vc</code></b></summary>
 
 ```elisp
 (use-package wokwi
-  :load-path "/path/to/emacs-wokwi-simulator"
-  :config (wokwi-global-mode 1)
-  :custom (wokwi-restart-on-save t))
+  :vc (:url "https://github.com/zombieleet/emacs-wokwi" :rev :newest)
+  :config (wokwi-global-mode 1))
 ```
 
-Keep the token out of your config — export it in your shell, or:
+`:vc` clones the whole repository, so the part catalog comes along with no
+extra configuration.
+</details>
+
+<details>
+<summary><b>Built into Emacs 29+ — <code>package-vc-install</code></b></summary>
+
+```
+M-x package-vc-install RET https://github.com/zombieleet/emacs-wokwi RET
+```
+
+Then in your init file:
+
+```elisp
+(require 'wokwi)
+(wokwi-global-mode 1)
+```
+</details>
+
+<details>
+<summary><b>Manual — any Emacs 28.1+</b></summary>
+
+```sh
+git clone https://github.com/zombieleet/emacs-wokwi ~/.emacs.d/site-lisp/wokwi
+```
+
+```elisp
+(add-to-list 'load-path "~/.emacs.d/site-lisp/wokwi")
+(require 'wokwi)
+(wokwi-global-mode 1)
+```
+</details>
+
+<details>
+<summary><b>straight.el</b></summary>
+
+```elisp
+(straight-use-package
+ '(wokwi :host github :repo "zombieleet/emacs-wokwi"
+         :files (:defaults "wokwi-elements.json")))
+(wokwi-global-mode 1)
+```
+</details>
+
+<details>
+<summary><b>elpaca</b></summary>
+
+```elisp
+(elpaca (wokwi :host github :repo "zombieleet/emacs-wokwi"
+               :files (:defaults "wokwi-elements.json"))
+  (wokwi-global-mode 1))
+```
+</details>
+
+<details>
+<summary><b>Doom Emacs</b></summary>
+
+In `~/.config/doom/packages.el`:
+
+```elisp
+(package! wokwi
+  :recipe (:host github :repo "zombieleet/emacs-wokwi"
+           :files (:defaults "wokwi-elements.json")))
+```
+
+In `~/.config/doom/config.el`:
+
+```elisp
+(use-package! wokwi
+  :config
+  (wokwi-global-mode 1))
+```
+
+Then `doom sync` and restart Emacs.
+
+Name the package `wokwi`, not `emacs-wokwi`. The repository is called
+`emacs-wokwi`, but the feature `wokwi.el` provides is `wokwi`, and that is what
+`use-package!` matches on.
+</details>
+
+`wokwi-global-mode` turns on `wokwi-mode` in any file inside a directory
+containing `wokwi.toml`, which is what binds `C-c C-w`.
+
+### Check it worked
+
+```
+M-x wokwi-elements-version    →  1.9.2
+```
+
+If that errors with *"Missing part catalog"*, your package manager did not copy
+`wokwi-elements.json`; revisit `:files` above.
+
+## The API token
+
+Simulations run on Wokwi's servers, so every run needs a token from the
+[Wokwi CI dashboard](https://wokwi.com/dashboard/ci). Pick whichever of these
+suits you — the package checks them in this order.
+
+**1. Environment variable.** The simplest, and what `wokwi-cli` uses on its own:
+
+```sh
+export WOKWI_CLI_TOKEN="wok_..."     # in ~/.bashrc, ~/.zshrc, etc.
+```
+
+> **If you run Emacs as a daemon, a shell export will not reach it** — systemd
+> starts it without your shell's environment, and you will get *"No Wokwi API
+> token"* despite the variable being set in every terminal. Put it somewhere
+> systemd reads instead:
+>
+> ```sh
+> mkdir -p ~/.config/environment.d
+> echo 'WOKWI_CLI_TOKEN=wok_...' > ~/.config/environment.d/wokwi.conf
+> chmod 600 ~/.config/environment.d/wokwi.conf
+> systemctl --user daemon-reload && systemctl --user restart emacs.service
+> ```
+
+**2. `auth-source`** — keeps the token out of both your config and your
+environment. Add to `~/.authinfo.gpg`:
+
+```
+machine wokwi.com login ci password wok_...
+```
 
 ```elisp
 (setq wokwi-cli-token
       (lambda () (auth-source-pick-first-password :host "wokwi.com")))
 ```
+
+**3. Literal string.** Works, but only do this if your config is private:
+
+```elisp
+(setq wokwi-cli-token "wok_...")
+```
+
+Whichever you choose, `M-x wokwi-simulate` will tell you if no token was found
+rather than failing obscurely partway through a run.
 
 ## Quick start
 

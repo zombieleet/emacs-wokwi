@@ -77,10 +77,22 @@
             (setq wokwi-elements--meta data)
             (setq wokwi-elements--catalog (gethash "parts" data)))))))
 
+;;;###autoload
 (defun wokwi-elements-version ()
-  "Return the @wokwi/elements version the catalog was generated from."
+  "Return the @wokwi/elements version the catalog was generated from.
+
+Called interactively, report it along with the number of parts.  This
+doubles as an installation check: if the catalog did not ship with the
+package, loading it here fails with an actionable message rather than
+later, in the middle of drawing a circuit."
+  (interactive)
   (wokwi-elements-catalog)
-  (gethash "elementsVersion" wokwi-elements--meta))
+  (let ((version (gethash "elementsVersion" wokwi-elements--meta)))
+    (when (called-interactively-p 'interactive)
+      (message "Wokwi part catalog: @wokwi/elements %s, %d parts (%s)"
+               version (hash-table-count wokwi-elements--catalog)
+               (abbreviate-file-name wokwi-elements-file)))
+    version))
 
 (defun wokwi-elements-reload ()
   "Discard the cached catalog so the next lookup reloads it from disk."
