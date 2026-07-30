@@ -1,0 +1,9 @@
+*.elc
+tools/node_modules/
+tools/package-lock.json
+examples/*/build/
+*.bak
+.wokwi-screenshot.png
+
+# Claude Code machine-local settings
+.claude/settings.local.json

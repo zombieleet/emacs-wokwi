@@ -1,0 +1,15 @@
+{
+  "name": "wokwi-emacs-element-extractor",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Offline generator that turns @wokwi/elements into an SVG catalog for wokwi.el",
+  "type": "module",
+  "scripts": {
+    "extract": "node extract-elements.mjs"
+  },
+  "dependencies": {
+    "@lit-labs/ssr": "^3.3.1",
+    "@wokwi/elements": "^1.9.2",
+    "lit": "^3.3.0"
+  }
+}
