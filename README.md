@@ -153,48 +153,92 @@ If that errors with *"Missing part catalog"*, your package manager did not copy
 
 ## The API token
 
-Simulations run on Wokwi's servers, so every run needs a token from the
-[Wokwi CI dashboard](https://wokwi.com/dashboard/ci). Pick whichever of these
-suits you — the package checks them in this order.
+Simulations run on Wokwi's servers, so you need a token from the
+[Wokwi CI dashboard](https://wokwi.com/dashboard/ci). Then, in Emacs:
 
-**1. Environment variable.** The simplest, and what `wokwi-cli` uses on its own:
-
-```sh
-export WOKWI_CLI_TOKEN="wok_..."     # in ~/.bashrc, ~/.zshrc, etc.
+```
+M-x wokwi-set-token
 ```
 
-> **If you run Emacs as a daemon, a shell export will not reach it** — systemd
-> starts it without your shell's environment, and you will get *"No Wokwi API
-> token"* despite the variable being set in every terminal. Put it somewhere
-> systemd reads instead:
->
-> ```sh
-> mkdir -p ~/.config/environment.d
-> echo 'WOKWI_CLI_TOKEN=wok_...' > ~/.config/environment.d/wokwi.conf
-> chmod 600 ~/.config/environment.d/wokwi.conf
-> systemctl --user daemon-reload && systemctl --user restart emacs.service
-> ```
+Paste it at the prompt (it isn't echoed) and you're done. That's the whole
+setup — it's stored through `auth-source`, and it persists.
 
-**2. `auth-source`** — keeps the token out of both your config and your
-environment. Add to `~/.authinfo.gpg`:
+You don't have to run it first, either: the first time you start a simulation
+without a token, Emacs offers to set one there and then.
+
+To check everything at once:
+
+```
+M-x wokwi-doctor
+```
+
+```
+Wokwi setup
+
+  ✓ wokwi-cli     /home/you/bin/wokwi-cli
+  ✓ API token     found via auth-source (wokwi.com)
+  ✓ Circuit view  SVG rendering available
+  ✓ Part catalog  @wokwi/elements 1.9.2, 50 parts
+
+  ✓ Project       ~/src/blink/
+  ✓ Diagram       diagram.json, 5 parts
+  ✓ Build         make build
+  ✗ Firmware      build/firmware.elf (not built yet)
+      → M-x wokwi-build
+```
+
+Every failed check comes with the command that fixes it.
+
+<details>
+<summary><b>Why not just use <code>WOKWI_CLI_TOKEN</code>?</b></summary>
+
+You can — it's still honoured, and it's what `wokwi-cli` reads on its own.
+It's just the option that fails most confusingly.
+
+An Emacs started by systemd, a desktop launcher, or macOS `launchd` never sees
+your shell's exports. The token is then present in every terminal and absent in
+Emacs, which looks like a bug in this package rather than a missing variable.
+If you go this route and run Emacs as a daemon, put it where systemd reads it:
+
+```sh
+mkdir -p ~/.config/environment.d
+printf 'WOKWI_CLI_TOKEN=%s\n' "wok_..." > ~/.config/environment.d/wokwi.conf
+chmod 600 ~/.config/environment.d/wokwi.conf
+systemctl --user daemon-reload && systemctl --user restart emacs.service
+```
+
+`auth-source` avoids all of this, because it's a file Emacs reads for itself —
+independent of how Emacs was started.
+</details>
+
+<details>
+<summary><b>Other ways to supply it</b></summary>
+
+Sources are checked in this order, first one wins:
+
+| | Source |
+|---|---|
+| 1 | `wokwi-cli-token` — a string, or a function of no arguments |
+| 2 | `auth-source`, under `wokwi-auth-source-host` (default `wokwi.com`) |
+| 3 | the `WOKWI_CLI_TOKEN` environment variable |
+
+A hand-written `auth-source` entry, if you'd rather not use
+`wokwi-set-token`, in `~/.authinfo.gpg`:
 
 ```
 machine wokwi.com login ci password wok_...
 ```
 
+Fetching it from a password manager:
+
 ```elisp
 (setq wokwi-cli-token
-      (lambda () (auth-source-pick-first-password :host "wokwi.com")))
+      (lambda () (string-trim (shell-command-to-string "pass show wokwi/ci"))))
 ```
 
-**3. Literal string.** Works, but only do this if your config is private:
-
-```elisp
-(setq wokwi-cli-token "wok_...")
-```
-
-Whichever you choose, `M-x wokwi-simulate` will tell you if no token was found
-rather than failing obscurely partway through a run.
+The resolved token is cached; `M-x wokwi-forget-token` re-reads it after you
+change where it lives.
+</details>
 
 ## Quick start
 
@@ -235,6 +279,8 @@ All bound behind `C-c C-w` (see `wokwi-keymap-prefix`), and gathered in the
 | `y` / `Y` | `wokwi-copy-diagram` / `-paste-` | Move a diagram to/from the browser |
 | `n` | `wokwi-run-scenario` | Run an automation scenario |
 | `g` | `wokwi-debug` | Attach GDB |
+| `T` | `wokwi-set-token` | Store your API token |
+| `?` | `wokwi-doctor` | Check the setup |
 | `m` | `wokwi-menu` | Transient menu |
 
 ### The serial console

@@ -495,6 +495,89 @@ to `root' and is also `default-directory'."
       (should-error (wokwi-add-part "wokwi-buzzer" "bz1" root) :type 'user-error))))
 
 
+;;;; API token resolution
+
+(defmacro wokwi-tests--with-token-sources (&rest body)
+  "Run BODY with every token source stubbed out and the cache cleared.
+`auth-source' is stubbed so tests never read the real ~/.authinfo."
+  (declare (indent 0) (debug t))
+  `(let ((wokwi--token-cache nil)
+         (wokwi-cli-token nil)
+         (wokwi-tests--auth-token nil)
+         (process-environment (cons "WOKWI_CLI_TOKEN=" process-environment)))
+     (cl-letf (((symbol-function 'wokwi--auth-source-token)
+                (lambda () wokwi-tests--auth-token)))
+       ,@body)))
+
+(defvar wokwi-tests--auth-token nil
+  "Stubbed auth-source secret for the token tests.")
+
+(ert-deftest wokwi-token-prefers-explicit-string ()
+  (wokwi-tests--with-token-sources
+    (setq wokwi-cli-token "from-variable"
+          wokwi-tests--auth-token "from-auth")
+    (setenv "WOKWI_CLI_TOKEN" "from-env")
+    (should (equal (wokwi--token) "from-variable"))
+    (should (eq (cdr (wokwi-token-and-source)) 'wokwi-cli-token))))
+
+(ert-deftest wokwi-token-accepts-a-function ()
+  (wokwi-tests--with-token-sources
+    (setq wokwi-cli-token (lambda () "from-function"))
+    (should (equal (wokwi--token) "from-function"))
+    (should (eq (cdr (wokwi-token-and-source)) 'wokwi-cli-token-function))))
+
+(ert-deftest wokwi-token-prefers-auth-source-over-environment ()
+  (wokwi-tests--with-token-sources
+    (setq wokwi-tests--auth-token "from-auth")
+    (setenv "WOKWI_CLI_TOKEN" "from-env")
+    (should (equal (wokwi--token) "from-auth"))
+    (should (eq (cdr (wokwi-token-and-source)) 'auth-source))))
+
+(ert-deftest wokwi-token-falls-back-to-environment ()
+  (wokwi-tests--with-token-sources
+    (setenv "WOKWI_CLI_TOKEN" "from-env")
+    (should (equal (wokwi--token) "from-env"))
+    (should (eq (cdr (wokwi-token-and-source)) 'environment))))
+
+(ert-deftest wokwi-token-is-nil-when-nothing-is-set ()
+  (wokwi-tests--with-token-sources
+    (setenv "WOKWI_CLI_TOKEN" "")
+    (should-not (wokwi--token))
+    (should-not (wokwi-token-and-source))))
+
+(ert-deftest wokwi-token-ignores-empty-values ()
+  (wokwi-tests--with-token-sources
+    ;; An exported-but-empty variable is a common shell mistake and must
+    ;; not shadow a perfectly good auth-source entry.
+    (setenv "WOKWI_CLI_TOKEN" "")
+    (setq wokwi-tests--auth-token "from-auth")
+    (should (equal (wokwi--token) "from-auth")))
+  (wokwi-tests--with-token-sources
+    (setq wokwi-cli-token "")
+    (setenv "WOKWI_CLI_TOKEN" "from-env")
+    (should (equal (wokwi--token) "from-env"))))
+
+(ert-deftest wokwi-token-is-cached-and-forgettable ()
+  (wokwi-tests--with-token-sources
+    (setq wokwi-tests--auth-token "first")
+    (should (equal (wokwi--token) "first"))
+    (setq wokwi-tests--auth-token "second")
+    (should (equal (wokwi--token) "first"))   ; served from cache
+    (wokwi-forget-token)
+    (should (equal (wokwi--token) "second"))))
+
+(ert-deftest wokwi-token-reaches-the-cli-environment ()
+  (wokwi-tests--with-token-sources
+    (setq wokwi-cli-token "abc123")
+    (should (member "WOKWI_CLI_TOKEN=abc123" (wokwi--process-environment)))))
+
+(ert-deftest wokwi-token-source-descriptions-are-distinct ()
+  (let ((descriptions (mapcar #'wokwi--token-source-description
+                              '(wokwi-cli-token wokwi-cli-token-function
+                                auth-source environment))))
+    (should (= (length descriptions) (length (delete-dups (copy-sequence descriptions)))))))
+
+
 ;;;; Simulation startup
 
 (ert-deftest wokwi-start-runs-the-cli-in-the-project-root ()

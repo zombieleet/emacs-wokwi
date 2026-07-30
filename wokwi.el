@@ -56,6 +56,17 @@
 (require 'compile)
 (require 'subr-x)
 
+;; `auth-source' is loaded on demand, when a token is actually needed.
+(defvar auth-sources)
+(declare-function auth-source-search "auth-source" (&rest spec))
+(declare-function auth-source-pick-first-password "auth-source" (&rest spec))
+(declare-function auth-source-forget-all-cached "auth-source" ())
+
+;; Defined in the companion files, which are loaded at the end of this one.
+(declare-function wokwi-elements-version "wokwi-elements" ())
+(declare-function wokwi-elements-types "wokwi-elements" ())
+(declare-function wokwi-build-command "wokwi-build" (&optional root))
+
 
 ;;;; Customization
 
@@ -69,14 +80,19 @@
   :type 'string)
 
 (defcustom wokwi-cli-token nil
-  "Wokwi CI API token, used when the environment does not provide one.
+  "Wokwi CI API token, overriding every other source.
 
-The value may be a string, or a function of no arguments returning a
-string.  When nil, the existing WOKWI_CLI_TOKEN environment variable is
-used.  Prefer leaving this nil and exporting the variable, or use a
-function reading from `auth-source', so the token never ends up in a
-file under version control."
-  :type '(choice (const :tag "Use WOKWI_CLI_TOKEN from the environment" nil)
+Most people should leave this nil and run \\[wokwi-set-token] instead,
+which stores the token through `auth-source'.  Sources are consulted in
+this order:
+
+  1. this variable, as a string or a function of no arguments
+  2. `auth-source', under `wokwi-auth-source-host'
+  3. the WOKWI_CLI_TOKEN environment variable
+
+Setting a literal string here puts a credential in your init file; use a
+function, or `auth-source', if that file is under version control."
+  :type '(choice (const :tag "From auth-source or the environment" nil)
                  (string :tag "Literal token")
                  (function :tag "Function returning the token")))
 
@@ -454,12 +470,122 @@ discrete component."
                   wokwi-cli-program
                   "curl -L https://wokwi.com/ci/install.sh | sh")))
 
+;;;; The API token
+;;
+;; Simulations run on Wokwi's servers, so every run needs a token.  The
+;; obvious mechanism, WOKWI_CLI_TOKEN in the environment, is also the one
+;; that fails most confusingly: an Emacs started by systemd, a desktop
+;; launcher or launchd never sees your shell's exports, so the token is
+;; present in every terminal and absent in Emacs.  That looks like a bug in
+;; this package rather than a missing variable.
+;;
+;; So `auth-source' is the preferred store -- it is a file Emacs reads
+;; itself, which makes it independent of how Emacs was started -- and
+;; `wokwi-set-token' exists so nobody has to hand-edit one.
+
+(defcustom wokwi-auth-source-host "wokwi.com"
+  "Host to look the API token up under in `auth-source'."
+  :type 'string)
+
+(defcustom wokwi-auth-source-user "ci"
+  "User to look the API token up under in `auth-source'."
+  :type 'string)
+
+(defvar wokwi--token-cache nil
+  "Cached (TOKEN . SOURCE), so an encrypted store is not re-read constantly.")
+
+(defun wokwi--nonempty (value)
+  "Return VALUE when it is a non-empty string, else nil."
+  (and (stringp value) (not (string-empty-p value)) value))
+
+(defun wokwi--auth-source-token ()
+  "Return the token stored in `auth-source', or nil."
+  (require 'auth-source)
+  (wokwi--nonempty
+   (or (auth-source-pick-first-password :host wokwi-auth-source-host
+                                        :user wokwi-auth-source-user)
+       ;; Tolerate an entry saved without a login field.
+       (auth-source-pick-first-password :host wokwi-auth-source-host))))
+
+(defun wokwi-token-and-source ()
+  "Return (TOKEN . SOURCE) for the API token, or nil when none is set.
+
+SOURCE is a symbol naming where it came from, for `wokwi-doctor'.
+Checked in order: `wokwi-cli-token', `auth-source', then the
+WOKWI_CLI_TOKEN environment variable."
+  (or wokwi--token-cache
+      (setq wokwi--token-cache
+            (cond
+             ((functionp wokwi-cli-token)
+              (when-let* ((token (wokwi--nonempty (funcall wokwi-cli-token))))
+                (cons token 'wokwi-cli-token-function)))
+             ((wokwi--nonempty wokwi-cli-token)
+              (cons wokwi-cli-token 'wokwi-cli-token))
+             ((wokwi--auth-source-token)
+              (cons (wokwi--auth-source-token) 'auth-source))
+             ((wokwi--nonempty (getenv "WOKWI_CLI_TOKEN"))
+              (cons (getenv "WOKWI_CLI_TOKEN") 'environment))))))
+
 (defun wokwi--token ()
   "Return the API token to use, or nil."
-  (let ((token (cond ((functionp wokwi-cli-token) (funcall wokwi-cli-token))
-                     ((stringp wokwi-cli-token) wokwi-cli-token)
-                     (t (getenv "WOKWI_CLI_TOKEN")))))
-    (and (stringp token) (not (string-empty-p token)) token)))
+  (car (wokwi-token-and-source)))
+
+(defun wokwi--token-source-description (source)
+  "Return a human-readable description of token SOURCE."
+  (pcase source
+    ('wokwi-cli-token-function "`wokwi-cli-token' function")
+    ('wokwi-cli-token "`wokwi-cli-token' variable")
+    ('auth-source (format "auth-source (%s)" wokwi-auth-source-host))
+    ('environment "WOKWI_CLI_TOKEN environment variable")
+    (_ "unknown")))
+
+;;;###autoload
+(defun wokwi-set-token (token)
+  "Store TOKEN as the Wokwi API token, via `auth-source'.
+
+Prompts without echoing.  This is the recommended way to configure the
+token: `auth-source' is a file Emacs reads for itself, so it works
+whether Emacs was started from a shell, a desktop launcher or a systemd
+user service -- unlike an exported environment variable, which a
+non-shell-launched Emacs never sees.
+
+Get a token from https://wokwi.com/dashboard/ci."
+  (interactive (list (read-passwd "Wokwi API token: ")))
+  (require 'auth-source)
+  (unless (wokwi--nonempty token)
+    (user-error "No token given"))
+  (wokwi-forget-token)
+  (if (wokwi--auth-source-token)
+      ;; auth-source will not overwrite an existing secret, and silently
+      ;; keeping the old one would be worse than saying so.
+      (user-error
+       "A token for %s already exists; run `wokwi-forget-token' then edit %s to change it"
+       wokwi-auth-source-host
+       (or (car (ensure-list auth-sources)) "your auth-source file"))
+    (let ((found (car (auth-source-search :host wokwi-auth-source-host
+                                          :user wokwi-auth-source-user
+                                          :secret token
+                                          :max 1 :create t))))
+      (if (null found)
+          (user-error "Could not save the token; add this line to ~/.authinfo.gpg:\n%s"
+                      (format "machine %s login %s password <token>"
+                              wokwi-auth-source-host wokwi-auth-source-user))
+        (when-let* ((save (plist-get found :save-function)))
+          (funcall save))
+        (wokwi-forget-token)
+        (if (wokwi--auth-source-token)
+            (message "Wokwi: token saved for %s" wokwi-auth-source-host)
+          (message "Wokwi: token accepted but could not be read back; check `auth-sources'"))))))
+
+;;;###autoload
+(defun wokwi-forget-token ()
+  "Forget the cached API token so it is looked up again."
+  (interactive)
+  (setq wokwi--token-cache nil)
+  (when (fboundp 'auth-source-forget-all-cached)
+    (auth-source-forget-all-cached))
+  (when (called-interactively-p 'interactive)
+    (message "Wokwi: token cache cleared")))
 
 (defun wokwi--process-environment ()
   "Return a `process-environment' carrying the Wokwi API token."
@@ -469,11 +595,110 @@ discrete component."
       process-environment)))
 
 (defun wokwi--check-token ()
-  "Warn when no API token is configured.  Returns non-nil when one is."
+  "Ensure an API token is available, offering to set one when it is not.
+
+Returns non-nil once a token is configured."
   (or (wokwi--token)
+      (and (y-or-n-p "No Wokwi API token is configured.  Set one now? ")
+           (progn (call-interactively #'wokwi-set-token)
+                  (wokwi--token)))
       (progn
-        (message "No Wokwi API token: export WOKWI_CLI_TOKEN or set `wokwi-cli-token'")
+        (message
+         "Wokwi: no API token.  Run `M-x wokwi-set-token' (get one at %s)"
+         "https://wokwi.com/dashboard/ci")
         nil)))
+
+
+;;;; Setup check
+
+(defun wokwi--doctor-line (ok label detail &optional fix)
+  "Format one `wokwi-doctor' result.
+
+OK decides the marker and face, LABEL is padded so the details line up,
+and FIX is shown underneath only when the check failed."
+  (concat (if ok "  ✓ " "  ✗ ")
+          (propertize (format "%-14s" label) 'face (if ok 'success 'error))
+          detail
+          (if (and (not ok) fix) (concat "\n      → " fix) "")
+          "\n"))
+
+;;;###autoload
+(defun wokwi-doctor ()
+  "Report whether this Emacs is set up to run Wokwi simulations.
+
+Checks each prerequisite and, for anything missing, says what to do
+about it."
+  (interactive)
+  (let* ((root (wokwi-project-root))
+         (cli (executable-find wokwi-cli-program))
+         (token (wokwi-token-and-source))
+         (buffer (get-buffer-create "*wokwi-doctor*")))
+    (with-current-buffer buffer
+      (let ((inhibit-read-only t))
+        (erase-buffer)
+        (insert (propertize "Wokwi setup\n\n" 'face 'bold))
+
+        (insert (wokwi--doctor-line
+                 cli "wokwi-cli" (if cli (format "%s" cli) "not found on PATH")
+                 "curl -L https://wokwi.com/ci/install.sh | sh"))
+
+        (insert (wokwi--doctor-line
+                 token "API token"
+                 (if token
+                     (format "found via %s"
+                             (wokwi--token-source-description (cdr token)))
+                   "not configured")
+                 "M-x wokwi-set-token   (get one at https://wokwi.com/dashboard/ci)"))
+
+        (let ((svg (and (display-graphic-p) (image-type-available-p 'svg))))
+          (insert (wokwi--doctor-line
+                   svg "Circuit view"
+                   (cond ((not (display-graphic-p)) "needs a graphical frame")
+                         ((not (image-type-available-p 'svg)) "this Emacs cannot render SVG")
+                         (t "SVG rendering available"))
+                   "Everything except M-x wokwi-canvas still works without it")))
+
+        (let ((catalog (ignore-errors (wokwi-elements-version))))
+          (insert (wokwi--doctor-line
+                   catalog "Part catalog"
+                   (if catalog
+                       (format "@wokwi/elements %s, %d parts"
+                               catalog (length (wokwi-elements-types)))
+                     "wokwi-elements.json is missing")
+                   "Your package recipe must include wokwi-elements.json in :files")))
+
+        (insert "\n")
+        (if (not root)
+            (insert (wokwi--doctor-line
+                     nil "Project" "no wokwi.toml in this directory or its parents"
+                     "M-x wokwi-init, or open a file inside a Wokwi project"))
+          (insert (wokwi--doctor-line t "Project" (abbreviate-file-name root)))
+          (let ((diagram (wokwi-diagram-path root)))
+            (insert (wokwi--doctor-line
+                     (file-readable-p diagram) "Diagram"
+                     (if (file-readable-p diagram)
+                         (format "%s, %d parts" wokwi-diagram-file-name
+                                 (length (ignore-errors (wokwi-diagram-parts root))))
+                       (format "%s not found" wokwi-diagram-file-name))
+                     "Create one with wokwi-cli init, or copy from wokwi.com")))
+          (let* ((command (ignore-errors (wokwi-build-command root)))
+                 (firmware (ignore-errors (or (wokwi-firmware-path root)
+                                              (wokwi-elf-path root)))))
+            (insert (wokwi--doctor-line
+                     command "Build"
+                     (or command "no build backend detected")
+                     "Set `wokwi-build-command', e.g. in .dir-locals.el"))
+            (insert (wokwi--doctor-line
+                     (and firmware (file-exists-p firmware)) "Firmware"
+                     (if firmware
+                         (format "%s%s" (file-relative-name firmware root)
+                                 (if (file-exists-p firmware) "" " (not built yet)"))
+                       "no firmware configured in wokwi.toml")
+                     "M-x wokwi-build"))))
+        (goto-char (point-min))
+        (special-mode)))
+    (display-buffer buffer)
+    buffer))
 
 
 ;;;; Simulation processes
@@ -907,6 +1132,8 @@ where those prompts can be answered."
     (define-key map (kbd "Y") #'wokwi-paste-diagram)
     (define-key map (kbd "n") #'wokwi-run-scenario)
     (define-key map (kbd "g") #'wokwi-debug)
+    (define-key map (kbd "?") #'wokwi-doctor)
+    (define-key map (kbd "T") #'wokwi-set-token)
     (define-key map (kbd "m") #'wokwi-menu)
     map)
   "Keymap for Wokwi commands, bound behind a prefix by `wokwi-mode'.")
@@ -944,7 +1171,10 @@ where those prompts can be answered."
     ["Replace diagram from clipboard" wokwi-paste-diagram t]
     "---"
     ["Run scenario" wokwi-run-scenario t]
-    ["Debug with GDB" wokwi-debug t]))
+    ["Debug with GDB" wokwi-debug t]
+    "---"
+    ["Set API token" wokwi-set-token t]
+    ["Check setup" wokwi-doctor t]))
 
 ;;;###autoload
 (define-minor-mode wokwi-mode

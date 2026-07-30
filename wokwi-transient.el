@@ -77,7 +77,10 @@
     ("Y" "Replace diagram from clipboard" wokwi-paste-diagram)]]
   [["Project"
     ("i" "Initialise a new project" wokwi-init)
-    ("x" "Disconnect MCP server" wokwi-mcp-disconnect)]])
+    ("x" "Disconnect MCP server" wokwi-mcp-disconnect)]
+   ["Setup"
+    ("?" "Check setup" wokwi-doctor)
+    ("T" "Set API token" wokwi-set-token)]])
 
 (provide 'wokwi-transient)
 
